@@ -174,7 +174,10 @@ prompt_defaults() { # Interaktiv nur bei TTY; Env/Flags haben Vorrang
   read -rp "Image-Tag (latest oder z. B. 1.2.0) [$REF]: " i && [ -n "$i" ] && REF="$i"
   read -rp "Unprivileged? (j/n) [j]: " i && [ "$i" = "n" ] && { UNPRIVILEGED=0; warn "Privileged gewählt – nur mit Begründung, siehe Kopf des Scripts."; }
   read -rp "Statische IP als CIDR oder leer=DHCP [$STATIC_IP]: " i && [ -n "$i" ] && STATIC_IP="$i"
-  [ -n "$STATIC_IP" ] && [ -z "$GATEWAY" ] && { read -rp "Gateway [$GATEWAY]: " i && [ -n "$i" ] && GATEWAY="$i"; }
+  if [ -n "$STATIC_IP" ] && [ -z "$GATEWAY" ]; then
+    read -rp "Gateway [$GATEWAY]: " i && [ -n "$i" ] && GATEWAY="$i"
+  fi
+  return 0  # wichtig: sonst liefert der DHCP-Pfad (STATIC_IP leer) Status 1 -> set -e Abbruch
 }
 
 validate_ref() { # GHCR-Tag des offiziellen Upstream-Images früh prüfen (kein Ratespiel)
