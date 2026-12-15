@@ -428,9 +428,9 @@ install_in_ct() { # $1 = Image-Tag/Ref
   [ -n "$STATIC_IP" ] && router_ip="${STATIC_IP%/*}"
   log "Installiere FeuerwehrHub im CT …"
   pct exec "$CTID" -- mkdir -p /opt/feuerwehrhub /var/backups/feuerwehrhub
-  pct push "$WORKDIR/docker-compose.yml" "$CTID:/opt/feuerwehrhub/docker-compose.yml"
-  pct push "$WORKDIR/.env.new" "$CTID:/opt/feuerwehrhub/.env.new"
-  pct push "$WORKDIR/feuerwehrhub-setup.sh" "$CTID:/root/feuerwehrhub-setup.sh"
+  pct push "$CTID" "$WORKDIR/docker-compose.yml" "/opt/feuerwehrhub/docker-compose.yml"
+  pct push "$CTID" "$WORKDIR/.env.new" "/opt/feuerwehrhub/.env.new"
+  pct push "$CTID" "$WORKDIR/feuerwehrhub-setup.sh" "/root/feuerwehrhub-setup.sh"
   pct exec "$CTID" -- chmod 600 /opt/feuerwehrhub/.env.new
   pct exec "$CTID" -- bash /root/feuerwehrhub-setup.sh "$version" "$APP_PORT" "$router_ip"
 }
@@ -439,7 +439,7 @@ update_script() { # Pflicht: Backup vor Update, sonst kein Update
   validate_existing_ct
   [ -n "$WORKDIR" ] || render_files
   log "Backup im CT (pg_dump) – vor jedem Update …"
-  pct push "$WORKDIR/feuerwehrhub-backup.sh" "$CTID:/root/feuerwehrhub-backup.sh"
+  pct push "$CTID" "$WORKDIR/feuerwehrhub-backup.sh" "/root/feuerwehrhub-backup.sh"
   pct exec "$CTID" -- bash /root/feuerwehrhub-backup.sh
   validate_ref
   log "Update auf GHCR-Tag: $REF (vorheriges Backup unter /var/backups/feuerwehrhub im CT)"
