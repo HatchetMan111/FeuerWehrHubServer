@@ -126,6 +126,28 @@ validate_existing_ct() {
     || die "Kein FeuerwehrHub unter /opt/feuerwehrhub im CT $CTID gefunden."
 }
 
+STORAGE_CONTENT=""
+storage_allows_content() { # $1=Storage $2=Content-Typ (rootdir/vztmpl); 0=erlaubt/nicht feststellbar, 1=nicht erlaubt
+  # ACHTUNG Format-Fallen: pvesm config gibt Eigenschaften eingerueckt aus
+  # ("    content rootdir,images"), aeltere Ausgaben mit Doppelpunkt moeglich.
+  # Daher: fuehrende Spaces + optionales ':' tolerieren, Fallback ueber pvesh-API.
+  local storage="$1" type="$2" line=""
+  STORAGE_CONTENT=""
+  line="$(pvesm config "$storage" 2>/dev/null | grep -E '^[[:space:]]*content[:[:space:]]' | head -1 || true)"
+  STORAGE_CONTENT="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*content[:[:space:]]+//; s/[[:space:]]*$//' || true)"
+  if [ -z "$STORAGE_CONTENT" ]; then
+    STORAGE_CONTENT="$(pvesh get "/storage/$storage" --output-format json 2>/dev/null | grep -o '"content"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed -E 's/.*"([^"]*)"$/\1/' || true)"
+  fi
+  if [ -z "$STORAGE_CONTENT" ]; then
+    warn "Content-Typen von Storage '$storage' nicht ermittelbar (pvesm config/pvesh) – pct create prueft final."
+    return 0
+  fi
+  case ",$STORAGE_CONTENT," in
+    *",$type,"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 validate() {
   log "Validiere Eingaben …"
   [ "$(id -u)" -eq 0 ] || die "Als root auf dem Proxmox-Host ausführen."
@@ -144,9 +166,9 @@ validate() {
   case "$FF_NAME" in (*$'\n'*|*'"'*|*'$'*|*"'"*) die "FF_NAME enthält ungültige Zeichen (Zeilenumbruch, Quotes, \$): $FF_NAME" ;; esac
   [ -n "$FF_NAME" ] || die "FF_NAME darf nicht leer sein."
   pvesm status 2>/dev/null | awk '{print $1}' | grep -qx "$STORAGE" || die "Storage '$STORAGE' unbekannt (pvesm status)."
-  pvesm config "$STORAGE" 2>/dev/null | grep -Eq '^content:?[[:space:]].*\brootdir\b' || die "Storage '$STORAGE' kann kein rootdir-Content (pvesm config prüfen)."
+  storage_allows_content "$STORAGE" rootdir || die "Storage '$STORAGE' kann kein rootdir-Content (erkannt: content=${STORAGE_CONTENT:-?}; 'pvesm config $STORAGE' prüfen oder anderes Rootfs-Storage wählen, z. B. --storage local)."
   pvesm status 2>/dev/null | awk '{print $1}' | grep -qx "$TEMPLATE_STORAGE" || die "Template-Storage '$TEMPLATE_STORAGE' unbekannt (pvesm status)."
-  pvesm config "$TEMPLATE_STORAGE" 2>/dev/null | grep -Eq '^content:?[[:space:]].*\bvztmpl\b' || die "Template-Storage '$TEMPLATE_STORAGE' kann kein vztmpl-Content (pvesm config prüfen)."
+  storage_allows_content "$TEMPLATE_STORAGE" vztmpl || die "Template-Storage '$TEMPLATE_STORAGE' kann kein vztmpl-Content (erkannt: content=${STORAGE_CONTENT:-?}; 'pvesm config $TEMPLATE_STORAGE' prüfen oder anderes Template-Storage wählen, z. B. --template-storage local)."
   ip -br link show type bridge 2>/dev/null | awk '{print $1}' | grep -qx "$BRIDGE" || die "Bridge '$BRIDGE' existiert nicht."
   if [ -n "$STATIC_IP" ]; then
     local cidr="${STATIC_IP##*/}" ip="${STATIC_IP%/*}"
