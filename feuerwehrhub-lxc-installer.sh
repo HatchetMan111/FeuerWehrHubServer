@@ -491,6 +491,8 @@ update_script() { # Pflicht: Backup vor Update, sonst kein Update
     printf ' IP-Adresse: %s\n' "$uip"
     printf ' URL:        http://%s:%s\n' "$uip" "$APP_PORT"
     printf ' Image-Tag:  %s\n' "$REF"
+    printf ' Status:     bash feuerwehrhub-lxc-installer.sh --status --id %s\n' "$CTID"
+    printf ' Logs:       pct exec %s -- bash -c "cd /opt/feuerwehrhub && docker compose logs -f"\n' "$CTID"
     printf '============================================================\n\n'
   else
     warn "IP-Adresse nicht ermittelbar – bitte anzeigen mit: pct exec $CTID -- hostname -I"
@@ -542,24 +544,44 @@ do_install() {
   render_files
   install_in_ct "$REF"
 
+  digests="$(pct exec "$CTID" -- bash -c "grep -E '^(BACKEND|FRONTEND)_IMAGE=' /opt/feuerwehrhub/.install-info 2>/dev/null" || true)"
+  script_name="$(basename "$0")"
+  case "$script_name" in bash|sh|-bash|-sh|"") script_name="feuerwehrhub-lxc-installer.sh" ;; esac
+
   cat <<SUMMARY
 
 ============================================================
- ${APP_NAME} installiert
- CTID:       $CTID  (Hostname: $HOSTNAME_CT, unprivileged: $UNPRIVILEGED)
- IP-Adresse: $ip
- URL:        http://$ip:$APP_PORT
- Port:       $APP_PORT (Frontend; Backend nur 127.0.0.1:3000 im CT)
- Benutzer:   (kein Default-Admin!) Beim ersten Aufruf erstellt der
-             Einrichtungs-Assistent der App den Admin-Account.
- Secrets:    DB_PASSWORD/JWT_SECRET/ENCRYPTION_KEY zufällig generiert, nur in
-             /opt/feuerwehrhub/.env im CT (0600) – bitte sichern/rotieren.
-             FF_NAME: $FF_NAME
- Image-Tag:  $REF (Details: /opt/feuerwehrhub/.install-info im CT)
- Update:     bash $0 --update --id $CTID [--ref <Tag>]
-             oder im CT: /usr/local/bin/feuerwehrhub-update [Tag]
+ ${APP_NAME} erfolgreich installiert – Dienst läuft (Healthcheck OK)
+============================================================
+ CTID:            $CTID
+ Hostname:        $HOSTNAME_CT
+ IP-Adresse:      $ip
+ URL:             http://$ip:$APP_PORT
+ Frontend-Port:   $APP_PORT (Backend nur intern 127.0.0.1:3000 im CT)
+ Ressourcen:      $CORES Cores, $MEMORY MB RAM, $DISK GB Disk ($STORAGE)
+ Modus:           unprivileged=$UNPRIVILEGED, Autostart an (onboot)
+ Feuerwehr:       $FF_NAME
+ Image-Tag:       $REF
+------------------------------------------------------------
+ Erster Start:    URL im Browser oeffnen -> Einrichtungs-Assistent
+                  ausfuehren -> Admin-Account anlegen.
+                  (Kein Default-Admin/-Passwort, keine festen Secrets.)
+ Secrets:         DB_PASSWORD/JWT_SECRET/ENCRYPTION_KEY zufaellig
+                  generiert, nur in /opt/feuerwehrhub/.env im CT (0600).
+ Details/Digests: /opt/feuerwehrhub/.install-info im CT
+------------------------------------------------------------
+ Logs ansehen:    pct exec $CTID -- bash -c "cd /opt/feuerwehrhub && docker compose logs -f"
+ Status:          bash $script_name --status --id $CTID
+ Update:          bash $script_name --update --id $CTID [--ref <Tag>]
+                  oder im CT: /usr/local/bin/feuerwehrhub-update [Tag]
+ Deinstallieren:  bash $script_name --uninstall --id $CTID
 ============================================================
 SUMMARY
+  if [ -n "$digests" ]; then
+    printf ' Installierte Images:\n'
+    printf '%s\n' "$digests" | sed 's/^/   /'
+    printf '============================================================\n\n'
+  fi
 }
 
 status_ct() {
