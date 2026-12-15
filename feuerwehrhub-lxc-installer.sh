@@ -13,7 +13,7 @@
 #  Modus: Standalone inkl. PostgreSQL (Upstream-Modus A). Der erste Start
 #  öffnet den Einrichtungs-Assistenten der App – dort wird der Admin-Account
 #  angelegt (kein Default-Passwort, keine festen Secrets in diesem Script;
-#  DB_PASSWORD/JWT_SECRET werden frisch generiert und nur im CT in
+#  DB_PASSWORD/JWT_SECRET/ENCRYPTION_KEY werden frisch generiert und nur im CT in
 #  /opt/feuerwehrhub/.env mit 0600 gespeichert).
 #
 #  Vorher auf dem Host ein Backup/Snapshot machen. Kein "curl | bash" ohne
@@ -49,7 +49,7 @@ STORAGE="${STORAGE:-local-lvm}"; TEMPLATE_STORAGE="${TEMPLATE_STORAGE:-local}"
 BRIDGE="${BRIDGE:-vmbr0}"; STATIC_IP="${STATIC_IP:-}"; GATEWAY="${GATEWAY:-}"
 UNPRIVILEGED=1; REF="${REF:-latest}"    # GHCR-Tag (keine GitHub-Releases); z. B. 1.2.0 pinnen
 FF_NAME="${FF_NAME:-Freiwillige Feuerwehr}"
-DB_PASSWORD="${DB_PASSWORD:-}"; JWT_SECRET="${JWT_SECRET:-}"
+DB_PASSWORD="${DB_PASSWORD:-}"; JWT_SECRET="${JWT_SECRET:-}"; ENCRYPTION_KEY="${ENCRYPTION_KEY:-}"
 MODE="install"; ORIG_ARGS=$#
 WORKDIR=""
 
@@ -87,6 +87,7 @@ while [ $# -gt 0 ]; do
     --ref) shift; REF="${1:?GHCR-Tag, z. B. latest oder 1.2.0}" ;;
     --db-password) shift; DB_PASSWORD="${1:?}" ;;
     --jwt-secret) shift; JWT_SECRET="${1:?}" ;;
+    --encryption-key) shift; ENCRYPTION_KEY="${1:?}" ;;
     --help|-h) usage; exit 0 ;;
     *) die "Unbekannte Option: $1 (siehe --help)" ;;
   esac
@@ -253,6 +254,7 @@ services:
       APP_HOST: ${APP_HOST:-0.0.0.0}
       APP_PORT: ${APP_PORT:-3000}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET in .env fehlt}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY in .env fehlt}
       JWT_EXPIRY_HOURS: ${JWT_EXPIRY_HOURS:-8}
       FF_NAME: ${FF_NAME:-Freiwillige Feuerwehr}
       DATA_DIR: /data
@@ -303,6 +305,7 @@ COMPOSE_EOF
     printf 'DB_PASSWORD=%s\n' "$DB_PASSWORD"
     printf 'APP_HOST=0.0.0.0\nAPP_PORT=3000\n'
     printf 'JWT_SECRET=%s\nJWT_EXPIRY_HOURS=8\n' "$JWT_SECRET"
+    printf 'ENCRYPTION_KEY=%s\n' "$ENCRYPTION_KEY"
     printf 'FF_NAME=%s\n' "$FF_NAME"
     printf 'FRONTEND_URL=http://localhost:%s\n' "$APP_PORT"
     printf 'LOGIN_MAX_ATTEMPTS=5\nLOCKOUT_MINUTES=15\n'
@@ -349,6 +352,17 @@ else
   grep -v '^FRONTEND_URL=' .env.new > .env.tmp
 fi
 printf 'FRONTEND_URL=%s\n' "$URL" >> .env.tmp
+# ENCRYPTION_KEY: neuere Backend-Versionen verlangen einen eigenen Wert (weder leer/Default noch = JWT_SECRET).
+# Bei bestehender .env ergaenzen/ersetzen, falls fehlt oder gleich dem JWT_SECRET ist.
+ENC_NEW="$(grep '^ENCRYPTION_KEY=' .env.new | cut -d= -f2- || true)"
+ENC_OLD="$(grep '^ENCRYPTION_KEY=' .env.tmp | cut -d= -f2- || true)"
+JWT_OLD="$(grep '^JWT_SECRET=' .env.tmp | cut -d= -f2- || true)"
+if [ -z "$ENC_OLD" ] || [ "$ENC_OLD" = "$JWT_OLD" ]; then
+  echo "    ENCRYPTION_KEY fehlt/ungueltig in vorhandener .env -> aus neuer Vorlage ergaenzen."
+  grep -v '^ENCRYPTION_KEY=' .env.tmp > .env.tmp2 || true
+  mv .env.tmp2 .env.tmp
+  printf 'ENCRYPTION_KEY=%s\n' "$ENC_NEW" >> .env.tmp
+fi
 chmod 600 .env.tmp && mv .env.tmp .env && chmod 600 .env
 
 cat > /usr/local/bin/feuerwehrhub-update <<'UEOF'
@@ -435,8 +449,17 @@ install_in_ct() { # $1 = Image-Tag/Ref
   pct exec "$CTID" -- bash /root/feuerwehrhub-setup.sh "$version" "$APP_PORT" "$router_ip"
 }
 
+ensure_secrets() { # DB_PASSWORD/JWT_SECRET/ENCRYPTION_KEY frisch generieren, falls nicht gegeben
+  [ -n "$DB_PASSWORD" ] || DB_PASSWORD="$(openssl rand -hex 32)"
+  [ -n "$JWT_SECRET" ] || JWT_SECRET="$(openssl rand -hex 64)"
+  [ -n "$ENCRYPTION_KEY" ] || ENCRYPTION_KEY="$(openssl rand -hex 64)"
+  [ "${#ENCRYPTION_KEY}" -ge 32 ] || die "ENCRYPTION_KEY zu kurz (mind. 32 Zeichen, z. B. 'openssl rand -hex 64')."
+  [ "$ENCRYPTION_KEY" != "$JWT_SECRET" ] || die "ENCRYPTION_KEY darf nicht identisch mit JWT_SECRET sein."
+}
+
 update_script() { # Pflicht: Backup vor Update, sonst kein Update
   validate_existing_ct
+  ensure_secrets
   [ -n "$WORKDIR" ] || render_files
   log "Backup im CT (pg_dump) – vor jedem Update …"
   pct push "$CTID" "$WORKDIR/feuerwehrhub-backup.sh" "/root/feuerwehrhub-backup.sh"
@@ -450,12 +473,7 @@ update_script() { # Pflicht: Backup vor Update, sonst kein Update
 
 do_install() {
   prompt_defaults; validate
-  if [ -z "$DB_PASSWORD" ]; then
-    DB_PASSWORD="$(openssl rand -hex 32)"
-  fi
-  if [ -z "$JWT_SECRET" ]; then
-    JWT_SECRET="$(openssl rand -hex 64)"
-  fi
+  ensure_secrets
   validate_ref
   log "${APP_NAME} Image-Tag: $REF (offizieller Upstream: github.com/${UPSTREAM_REPO}, Images: ${GHCR_NS})"
 
@@ -506,7 +524,7 @@ do_install() {
  Port:       $APP_PORT (Frontend; Backend nur 127.0.0.1:3000 im CT)
  Benutzer:   (kein Default-Admin!) Beim ersten Aufruf erstellt der
              Einrichtungs-Assistent der App den Admin-Account.
- Secrets:    DB_PASSWORD/JWT_SECRET zufällig generiert, nur in
+ Secrets:    DB_PASSWORD/JWT_SECRET/ENCRYPTION_KEY zufällig generiert, nur in
              /opt/feuerwehrhub/.env im CT (0600) – bitte sichern/rotieren.
              FF_NAME: $FF_NAME
  Image-Tag:  $REF (Details: /opt/feuerwehrhub/.install-info im CT)
