@@ -387,7 +387,7 @@ echo "==> Images ziehen (Tag: $REF) und starten …"
 docker compose pull
 docker compose up -d
 for i in $(seq 1 60); do
-  curl -fsS "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 && { echo "OK: http://127.0.0.1:${PORT}/"; exit 0; }
+  curl -fsS "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 && { OUT_URL="$(sed -n 's/^FRONTEND_URL=//p' .env | head -1)"; [ -n "$OUT_URL" ] || OUT_URL="http://127.0.0.1:${PORT}/"; echo "OK: $OUT_URL"; exit 0; }
   [ "$i" -eq 60 ] && { docker compose ps; docker compose logs --tail=50 backend frontend; echo "Healthcheck fehlgeschlagen. Rollback: Backup $DIR/db-$ts.sql + alten Tag in docker-compose.yml wiederherstellen, dann docker compose up -d"; exit 1; }
   sleep 2
 done
@@ -410,6 +410,7 @@ if [ -z "$ok" ]; then
   echo "FEHLER: Frontend antwortet nicht auf Port ${FRONTEND_PORT}. CT bleibt bestehen (Debugging, kein Auto-Delete)."
   exit 1
 fi
+echo "==> FeuerwehrHub erreichbar unter: $URL  (IP: $IP, Port: $FRONTEND_PORT)"
 
 {
   printf 'APP=FeuerwehrHub\nIMAGE_TAG=%s\nFRONTEND_PORT=%s\nFRONTEND_URL=%s\n' "$REF" "$FRONTEND_PORT" "$URL"
@@ -435,6 +436,19 @@ cp .env docker-compose.yml "$DIR/" 2>/dev/null || true
 docker compose images > "$DIR/images-$ts.txt" 2>/dev/null || true
 echo "BACKUP=$DIR/db-$ts.sql"
 BACKUP_EOF
+}
+
+ct_ip() { # erste IPv4 des CT ausgeben (statisch > hostname -I > FRONTEND_URL aus .install-info)
+  local ip=""
+  if [ -n "$STATIC_IP" ]; then
+    printf '%s' "${STATIC_IP%/*}"
+    return 0
+  fi
+  ip="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {print $i; exit}}' || true)"
+  if [ -z "$ip" ]; then
+    ip="$(pct exec "$CTID" -- bash -c "sed -n 's/^FRONTEND_URL=https\\?:\\/\\/\\([^\\/:]*\\).*/\\1/p' /opt/feuerwehrhub/.install-info 2>/dev/null | head -1" || true)"
+  fi
+  printf '%s' "$ip"
 }
 
 install_in_ct() { # $1 = Image-Tag/Ref
@@ -468,7 +482,20 @@ update_script() { # Pflicht: Backup vor Update, sonst kein Update
   log "Update auf GHCR-Tag: $REF (vorheriges Backup unter /var/backups/feuerwehrhub im CT)"
   render_files
   install_in_ct "$REF"
-  log "Update fertig. Rollback: alten Tag mit --ref wiederherstellen + DB-Backup aus /var/backups/feuerwehrhub zurückspielen (docker compose exec -T postgres psql … < db-*.sql)."
+  log "Update fertig."
+  local uip=""; uip="$(ct_ip)"
+  if [ -n "$uip" ]; then
+    printf '\n============================================================\n'
+    printf ' %s aktualisiert\n' "$APP_NAME"
+    printf ' CTID:       %s\n' "$CTID"
+    printf ' IP-Adresse: %s\n' "$uip"
+    printf ' URL:        http://%s:%s\n' "$uip" "$APP_PORT"
+    printf ' Image-Tag:  %s\n' "$REF"
+    printf '============================================================\n\n'
+  else
+    warn "IP-Adresse nicht ermittelbar – bitte anzeigen mit: pct exec $CTID -- hostname -I"
+  fi
+  log "Rollback: alten Tag mit --ref wiederherstellen + DB-Backup aus /var/backups/feuerwehrhub zurückspielen (docker compose exec -T postgres psql … < db-*.sql)."
 }
 
 do_install() {
@@ -520,6 +547,7 @@ do_install() {
 ============================================================
  ${APP_NAME} installiert
  CTID:       $CTID  (Hostname: $HOSTNAME_CT, unprivileged: $UNPRIVILEGED)
+ IP-Adresse: $ip
  URL:        http://$ip:$APP_PORT
  Port:       $APP_PORT (Frontend; Backend nur 127.0.0.1:3000 im CT)
  Benutzer:   (kein Default-Admin!) Beim ersten Aufruf erstellt der
@@ -536,6 +564,17 @@ SUMMARY
 
 status_ct() {
   validate_existing_ct
+  local info="" sport="$APP_PORT" sip=""
+  info="$(pct exec "$CTID" -- cat /opt/feuerwehrhub/.install-info 2>/dev/null || true)"
+  sport="$(printf '%s\n' "$info" | sed -n 's/^FRONTEND_PORT=//p' | head -1)"
+  [ -n "$sport" ] || sport="$APP_PORT"
+  sip="$(ct_ip)"
+  if [ -n "$sip" ]; then
+    log "IP-Adresse: $sip"
+    log "URL:        http://$sip:$sport"
+  else
+    warn "IP-Adresse nicht ermittelbar – bitte anzeigen mit: pct exec $CTID -- hostname -I"
+  fi
   pct status "$CTID"
   pct exec "$CTID" -- bash -c 'cd /opt/feuerwehrhub && docker compose ps; echo ---; cat .install-info 2>/dev/null || true'
 }
